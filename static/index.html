@@ -3,113 +3,154 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Push-рассылка</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <title>Отключения — Push-уведомления</title>
+  <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
-<header>
-  <h1>Push-рассылка</h1>
-  <span id="cfg" class="muted"></span>
-</header>
-
 <main>
-  <section class="card">
-    <h2>1. Текст уведомления</h2>
-    <div class="toolbar">
-      <span class="muted">Кыргызские буквы:</span>
-      <button type="button" class="letter" data-ch="ң">ң</button>
-      <button type="button" class="letter" data-ch="ө">ө</button>
-      <button type="button" class="letter" data-ch="ү">ү</button>
-      <button type="button" class="letter" data-ch="Ң">Ң</button>
-      <button type="button" class="letter" data-ch="Ө">Ө</button>
-      <button type="button" class="letter" data-ch="Ү">Ү</button>
+  <div class="page-head">
+    <div class="grow">
+      <h1 id="title">Регулировочные отключения</h1>
+      <div class="sub" id="subtitle">Загрузка журнала…</div>
     </div>
-    <div id="fieldsBar" class="toolbar hidden">
-      <span class="muted" id="fieldsLabel">Подставить из файла:</span>
-      <span id="fieldBtns" class="toolbar" style="margin:0"></span>
-    </div>
-    <textarea id="message" rows="8" placeholder="Урматтуу абонент! … / Уважаемый абонент! …"></textarea>
-    <div class="row">
-      <span id="textStats" class="muted">0 символов</span>
-      <button type="button" id="fixBtn" class="secondary hidden">Исправить символы автоматически</button>
-    </div>
-    <ul id="textWarnings" class="warnings"></ul>
-    <p class="muted" style="margin:8px 0 0">Подстановки: для отключения — <code>{дата}</code> <code>{с}</code> <code>{до}</code>
-      <code>{адрес}</code> <code>{фидер}</code> <code>{пс}</code> <code>{рэс}</code> <code>{лс}</code>, например:
-      <code>{дата} с {с} до {до} будет отключение электроэнергии</code>.
-      Для файла — <code>{имя колонки}</code>, например: <code>лицевой счет изменен с {cspot} на {cspotnew}</code></p>
-  </section>
+    <button type="button" class="ghost" id="reload">Обновить журнал</button>
+  </div>
 
-  <section class="card">
-    <h2>2. Получатели</h2>
-    <div class="tabs">
-      <button type="button" class="tab active" data-tab="outages" id="tabOutages">Журнал отключений</button>
-      <button type="button" class="tab" data-tab="file">Файл</button>
-    </div>
-    <div id="paneOutages">
-      <div class="row" style="margin-top:0">
-        <span id="outagesHint" class="muted"></span>
-        <button type="button" id="outagesReload" class="small secondary">Обновить</button>
+  <!-- автоматическая рассылка -->
+  <section class="panel auto hidden" id="auto" aria-labelledby="autoTitle">
+    <div class="auto-head">
+      <div class="state">
+        <span class="lamp" id="autoLamp"></span>
+        <h2 id="autoTitle">Автоматическая рассылка</h2>
       </div>
-      <div id="outages" class="outages"><p class="muted">Загрузка…</p></div>
-      <p class="muted" style="margin:8px 0 0">Получатели — абоненты на ТП из записи журнала (если ТП не указаны — на фидере).
-        Кому по этому отключению уже отправлено, повторно не отправляется. Каждая отправка пишется в журнал push_log.</p>
+      <div class="grow muted" id="autoState"></div>
+      <label class="switch" title="Включить или выключить автоматическую рассылку">
+        <input type="checkbox" id="autoSwitch" aria-label="Автоматическая рассылка">
+        <span></span>
+      </label>
+      <button type="button" class="ghost small" id="autoDry">Проверить без отправки</button>
     </div>
-    <div id="paneFile" class="hidden">
-    <label id="drop" class="drop">
-      <input type="file" id="file" accept=".xlsx,.csv,.txt" hidden>
-      <span id="dropText">Перетащите файл сюда или нажмите, чтобы выбрать<br>
-        <small class="muted">.xlsx (рекомендуется), .csv (UTF-8), .txt — логины в первой колонке или в колонке «login»</small></span>
+
+    <!-- текущий шаблон и тест: видны всегда -->
+    <div class="auto-body" id="autoView">
+      <div class="tpl-grid">
+        <div>
+          <div class="row" style="justify-content:space-between;margin-bottom:8px">
+            <span class="field-label" style="margin:0">Шаблон уведомления</span>
+            <button type="button" class="ghost small" id="autoToggle" aria-expanded="false" aria-controls="autoBody">Изменить текст</button>
+          </div>
+          <div class="sample tpl-text" id="autoPreview"><span class="muted">Текст ещё не задан</span></div>
+        </div>
+        <div>
+          <label class="field-label" for="autoTest">Тест на свой номер</label>
+          <div class="row">
+            <input id="autoTest" inputmode="numeric" placeholder="Ваш логин">
+            <button type="button" class="ghost" id="autoTestBtn">Отправить тест</button>
+          </div>
+          <div class="muted" style="font-size:12.5px;margin-top:6px">Уйдёт одно сообщение вам: шаблон с данными ближайшего отключения.</div>
+          <div id="autoTestResult" style="font-size:13px;margin-top:8px"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="auto-body hidden" id="autoBody">
+      <div class="muted" style="font-size:13px">
+        Этот текст уходит абонентам по каждому новому отключению. Планировщик вызывает
+        <code>POST /api/auto/run?token=…</code>; по одному отключению уведомление уходит один раз.
+      </div>
+      <div class="chips" data-for="autoMsg">
+        <span class="muted" style="font-size:13px">Подставить:</span>
+        <span id="autoChips" class="chips"></span>
+        <span class="dim">|</span>
+        <span class="chips letters">LETTERS</span>
+      </div>
+      <textarea id="autoMsg" rows="6" placeholder="{дата} с {с} до {до} возможно отключение электроэнергии…"></textarea>
+      <div class="row">
+        <span class="muted" id="autoStats" style="font-size:13px"></span>
+        <span style="flex:1"></span>
+        <span class="muted" id="autoSaved" style="font-size:13px"></span>
+        <button type="button" class="ghost" id="autoCancel">Отмена</button>
+        <button type="button" id="autoSave">Сохранить текст</button>
+      </div>
+      <div class="muted" style="font-size:12.5px">Тест справа вверху отправляет текст из этого поля, даже если он ещё не сохранён.</div>
+      <ul class="notes" id="autoNotes"></ul>
+    </div>
+    <div class="auto-body hidden" id="autoResult"></div>
+  </section>
+
+  <!-- журнал -->
+  <div class="toolbar">
+    <label class="search">
+      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m11 11 3.5 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      <input type="search" id="q" placeholder="Адрес, ПС, фидер, ТП, РЭС или номер записи" aria-label="Поиск по журналу">
     </label>
-    </div>
-    <div id="uploadInfo" class="info hidden"></div>
-  </section>
+    <div class="seg" id="days" role="group" aria-label="День"></div>
+  </div>
+  <div class="toolbar">
+    <div class="seg" id="statuses" role="group" aria-label="Статус уведомления"></div>
+  </div>
 
-  <section id="previewCard" class="card hidden">
-    <h2>Как увидят получатели</h2>
-    <div id="preview"></div>
-  </section>
-
-  <section class="card">
-    <h2>3. Проверка и запуск</h2>
-    <div class="row">
-      <input id="testLogin" placeholder="Тестовый логин (свой номер)" inputmode="numeric">
-      <button type="button" id="testBtn" class="secondary">Отправить тест</button>
-      <span id="testResult"></span>
-    </div>
-    <div class="row">
-      <input id="jobName" placeholder="Название рассылки (необязательно)">
-      <button type="button" id="startBtn" disabled>Запустить рассылку</button>
-    </div>
-    <p id="startHint" class="muted">Введите текст и выберите получателей.</p>
-  </section>
-
-  <section id="autoCard" class="card hidden">
-    <h2>Автоматическая рассылка по новым отключениям</h2>
-    <p class="muted" style="margin-top:0">Планировщик вызывает <code>POST /api/auto/run</code> с заголовком
-      <code>X-Auto-Token</code> (значение — <code>AUTO_TOKEN</code> из .env). По каждому новому отключению вида
-      «<span id="autoType"></span>» заводится рассылка с этим текстом и отправляется по очереди.
-      По одному отключению рассылка заводится один раз — вызывать можно хоть каждые 15 минут.</p>
-    <div class="toolbar">
-      <span class="muted">Подставить:</span>
-      <span id="autoFieldBtns" class="toolbar" style="margin:0"></span>
-    </div>
-    <textarea id="autoMsg" rows="5" placeholder="{дата} с {с} до {до} будет отключение электроэнергии"></textarea>
-    <div class="row">
-      <label class="check"><input type="checkbox" id="autoEnabled"> Включена</label>
-      <button type="button" id="autoSave">Сохранить шаблон</button>
-      <button type="button" id="autoDry" class="secondary">Проверить без отправки</button>
-      <span id="autoSaved" class="muted"></span>
-    </div>
-    <div id="autoResult" class="info hidden"></div>
-  </section>
-
-  <section class="card">
-    <h2>Рассылки</h2>
-    <div id="jobs"><p class="muted">Пока нет рассылок.</p></div>
-  </section>
+  <div class="table-wrap">
+    <table class="grid">
+      <thead>
+        <tr>
+          <th scope="col">Время</th>
+          <th scope="col">Где</th>
+          <th scope="col" class="hide-sm">Адрес и ТП</th>
+          <th scope="col" class="num">Абоненты</th>
+          <th scope="col">Уведомление</th>
+          <th scope="col"><span class="hidden">Действие</span></th>
+        </tr>
+      </thead>
+      <tbody id="rows"><tr><td colspan="6" class="empty">Загрузка журнала…</td></tr></tbody>
+    </table>
+  </div>
+  <div class="pager" id="pager"></div>
 </main>
 
-<script src="/static/app.js"></script>
+<!-- отправка по одному отключению -->
+<div class="drawer-bg hidden" id="drawerBg"></div>
+<aside class="drawer closed" id="drawer" aria-labelledby="dTitle" role="dialog" aria-modal="true" hidden>
+  <div class="drawer-head">
+    <div class="grow">
+      <h2 id="dTitle">Отправить вручную</h2>
+      <div class="muted" id="dSub" style="font-size:13px;margin-top:4px"></div>
+    </div>
+    <button type="button" class="x" id="dClose" aria-label="Закрыть">×</button>
+  </div>
+  <div class="drawer-body">
+    <dl class="facts" id="dFacts"></dl>
+    <div>
+      <label class="field-label" for="dMsg">Текст уведомления</label>
+      <div class="chips" data-for="dMsg" style="margin-bottom:8px">
+        <span id="dChips" class="chips"></span>
+        <span class="dim">|</span>
+        <span class="chips letters">LETTERS</span>
+      </div>
+      <textarea id="dMsg" rows="7"></textarea>
+      <div class="muted" id="dStats" style="font-size:13px;margin-top:6px"></div>
+      <ul class="notes" id="dNotes" style="margin-top:8px"></ul>
+    </div>
+    <div>
+      <span class="field-label">Так увидит абонент</span>
+      <div class="sample" id="dPreview"><span class="muted">Введите текст</span></div>
+    </div>
+    <div>
+      <label class="field-label" for="dTest">Тест на свой номер</label>
+      <div class="row">
+        <input id="dTest" inputmode="numeric" placeholder="Логин, например 480002571">
+        <button type="button" class="ghost" id="dTestBtn">Отправить тест</button>
+      </div>
+      <div id="dTestResult" style="font-size:13px;margin-top:6px"></div>
+    </div>
+  </div>
+  <div class="drawer-foot">
+    <button type="button" class="go" id="dStart" disabled>Отправить</button>
+    <span class="muted" id="dHint" style="font-size:13px"></span>
+  </div>
+</aside>
+
+<script src="/static/common.js"></script>
+<script src="/static/outages.js"></script>
 </body>
 </html>

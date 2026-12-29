@@ -44,7 +44,8 @@ class InterceptHandler(logging.Handler):
 def _not_polling(record) -> bool:
     """Отсекает успешный опрос списка рассылок (страница дёргает его каждые 1.5-8 с)."""
     msg = record["message"]
-    return not ('"GET /api/jobs HTTP/' in msg and msg.endswith(" 200"))
+    polled = ('"GET /api/jobs ', '"GET /api/jobs?', '"GET /api/summary ')
+    return not (msg.endswith(" 200") and any(p in msg for p in polled))
 
 
 _configured = False

@@ -145,9 +145,45 @@ class JobManager:
         self.queue.sort(key=lambda i: self.jobs[i].created_at)
 
     # ---------- операции ----------
-    def list_jobs(self) -> list[dict]:
-        return [{**j.public(), "queued": j.id in self.queue}
-                for j in sorted(self.jobs.values(), key=lambda j: j.created_at, reverse=True)]
+    def list_jobs(self, offset: int = 0, limit: int = 0, q: str = "", kind: str = "",
+                  status: str = "") -> dict:
+        """Рассылки, новые сверху. kind: auto|manual|outage|file; status: active|queued|<статус>."""
+        jobs = sorted(self.jobs.values(), key=lambda j: j.created_at, reverse=True)
+        if kind == "auto":
+            jobs = [j for j in jobs if j.auto]
+        elif kind == "manual":
+            jobs = [j for j in jobs if not j.auto]
+        elif kind == "outage":
+            jobs = [j for j in jobs if j.outage_id]
+        elif kind == "file":
+            jobs = [j for j in jobs if not j.outage_id]
+        if status == "active":
+            jobs = [j for j in jobs if j.status in ACTIVE]
+        elif status == "queued":
+            jobs = [j for j in jobs if j.id in self.queue]
+        elif status == "problems":
+            jobs = [j for j in jobs if j.error or j.unknown or j.last_error]
+        elif status:
+            jobs = [j for j in jobs if j.status == status]
+        q = q.strip().lower()
+        if q:
+            jobs = [j for j in jobs if q in j.name.lower() or q in j.source.lower()
+                    or q == str(j.outage_id or "")]
+        total = len(jobs)
+        page = jobs[offset:offset + limit] if limit else jobs[offset:]
+        return {
+            "total": total,
+            "active": any(j.status in ACTIVE for j in self.jobs.values()),
+            "items": [{**j.public(), "queued": j.id in self.queue} for j in page],
+        }
+
+    def by_outage(self) -> dict[int, Job]:
+        """Последняя рассылка по каждому отключению."""
+        out: dict[int, Job] = {}
+        for j in sorted(self.jobs.values(), key=lambda j: j.created_at):
+            if j.outage_id:
+                out[j.outage_id] = j
+        return out
 
     def get(self, job_id: str) -> Job:
         job = self.jobs.get(job_id)
@@ -181,6 +217,16 @@ class JobManager:
         """Заводит рассылку в push_campaigns - дальше каждая отправка идёт в push_log."""
         job.campaign_id = await db.create_campaign(job.name, job.message, job.outage_id, job.id, job.auto)
         self._save(job)
+
+    def summary(self) -> dict:
+        """Очередь и текущая рассылка - для сводки на странице."""
+        queued = [self.jobs[i] for i in self.queue if i in self.jobs]
+        running = self.running_job()
+        return {
+            "queue_jobs": len(queued),
+            "queue_abonents": sum(j.total - (j.ok + j.error + j.unknown) for j in queued),
+            "running": running.public() if running else None,
+        }
 
     def enqueue(self, job_id: str) -> None:
         if job_id not in self.queue:

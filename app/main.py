@@ -6,7 +6,9 @@ mimetypes.add_type("text/css", ".css")
 
 import asyncio
 import json
+import re
 import secrets
+from datetime import datetime
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -84,6 +86,15 @@ class RetryIn(BaseModel):
     include_unknown: bool = False
 
 
+class LoginsIn(BaseModel):
+    text: str  # логины через перенос строки, пробел, запятую или точку с запятой
+
+
+class AutoTestIn(BaseModel):
+    login: str
+    message: str = ""  # пусто - сохранённый шаблон
+
+
 class TemplateIn(BaseModel):
     message: str
     enabled: bool = True
@@ -154,9 +165,25 @@ def _personalize(message: str, payload: dict) -> dict[str, dict[str, str]] | Non
 
 
 # ---------- страницы ----------
+def _page(name: str) -> FileResponse:
+    # no-cache: после обновления приложения страница сразу берёт новые скрипты
+    return FileResponse(STATIC_DIR / name, media_type="text/html; charset=utf-8",
+                        headers={"Cache-Control": "no-cache"})
+
+
 @app.get("/")
 async def index():
-    return FileResponse(STATIC_DIR / "index.html", media_type="text/html; charset=utf-8")
+    return _page("index.html")
+
+
+@app.get("/send")
+async def send_page():
+    return _page("send.html")
+
+
+@app.get("/jobs")
+async def jobs_page():
+    return _page("jobs.html")
 
 
 @app.get("/api/config")
@@ -202,16 +229,34 @@ async def upload(file: UploadFile = File(...)):
         "Загружен файл «{}»: логинов {}, дублей {}, некорректных {}",
         file.filename, len(res.logins), res.duplicates, res.invalid,
     )
+    return _save_upload(file.filename or "", res)
 
+
+@app.post("/api/uploads/text")
+async def upload_text(body: LoginsIn):
+    """Разовая рассылка: логины вписаны вручную, без файла."""
+    lines = "\n".join(x for x in re.split(r"[\s,;]+", body.text) if x)
+    if not lines:
+        raise HTTPException(400, "Впишите хотя бы один логин.")
+    try:
+        res = await run_in_threadpool(parse_file, "список.txt", lines.encode("utf-8"))
+    except ParseError as e:
+        raise HTTPException(400, str(e).replace("В файле", "В списке"))
+    logger.info("Список логинов вручную: {}, дублей {}, некорректных {}",
+                len(res.logins), res.duplicates, res.invalid)
+    return _save_upload("Список вручную", res)
+
+
+def _save_upload(source: str, res) -> dict:
     upload_id = uuid.uuid4().hex
     payload = {
-        "source": file.filename, "logins": res.logins,
+        "source": source, "logins": res.logins,
         "fields": res.fields, "values": res.values,
     }
     _upload_path(upload_id).write_text(json.dumps(payload), encoding="utf-8")
     return {
         "upload_id": upload_id,
-        "source": file.filename,
+        "source": source,
         "count": len(res.logins),
         "rows": res.rows,
         "duplicates": res.duplicates,
@@ -242,13 +287,18 @@ async def list_outages():
         raise HTTPException(502, f"Журнал отключений недоступен: {e}")
     counts = await db.count_recipients_many([(r["id"], outages.tp_ids(r), r.get("feeder")) for r in recs])
     sent = await db.sent_by_outage([r["id"] for r in recs])
+    jobs = manager.by_outage()
     items = []
     for r in recs:
         item = outages.summary(r)
         item["abonents"] = counts.get(r["id"], 0)
         item["sent"] = sent.get(r["id"], 0)
+        j = jobs.get(r["id"])
+        item["job"] = ({"id": j.id, "status": j.status, "queued": j.id in manager.queue,
+                        "processed": j.ok + j.error + j.unknown, "total": j.total,
+                        "error": j.error, "auto": j.auto} if j else None)
         items.append(item)
-    return {"items": items}
+    return {"items": items, "now": datetime.now().isoformat(timespec="seconds")}
 
 
 @app.post("/api/outages/{record_id}/recipients")
@@ -317,6 +367,38 @@ async def put_template(body: TemplateIn):
     tpl = await db.save_template(settings.OUTAGE_TYPE, message, body.enabled)
     logger.info("Шаблон автоматической рассылки «{}» сохранён (включён: {})", settings.OUTAGE_TYPE, body.enabled)
     return tpl
+
+
+@app.post("/api/auto/test")
+async def auto_test(body: AutoTestIn):
+    """Тест шаблона на свой номер: подставляются данные ближайшего отключения."""
+    _need_outages()
+    login = "".join(c for c in body.login if c.isdigit())
+    if not (settings.MIN_LOGIN_DIGITS <= len(login) <= settings.MAX_LOGIN_DIGITS):
+        raise HTTPException(400, "Некорректный логин")
+    message = body.message
+    if not message.strip():
+        tpl = await db.get_template(settings.OUTAGE_TYPE)
+        message = (tpl or {}).get("message") or ""
+    if not message.strip():
+        raise HTTPException(400, "Текст уведомления пустой")
+    message = _check_template(message)
+    note = ""
+    fields: dict[str, str] = {}
+    try:
+        rec = next((r for r in await outages.upcoming() if not outages.summary(r)["warning"]), None)
+    except Exception:
+        rec = None
+    if rec:
+        fields = outages.fields(rec)
+        note = f"подставлены данные отключения №{rec['id']}"
+    text, empty = template.render(message, {**fields, "лс": login})
+    if empty:
+        note += (", " if note else "") + "пустые подстановки: " + ", ".join("{" + e + "}" for e in empty)
+    async with make_client() as client:
+        status, detail = await send_push(client, login, text)
+    logger.info("Тест шаблона на {}: {} {}", login, status, detail)
+    return {"login": login, "status": status, "detail": detail, "text": text, "note": note}
 
 
 @app.post("/api/auto/run")
@@ -456,8 +538,27 @@ async def test_send(body: TestSendIn):
 
 # ---------- рассылки ----------
 @app.get("/api/jobs")
-async def list_jobs():
-    return manager.list_jobs()
+async def list_jobs(offset: int = 0, limit: int = 20, q: str = "", kind: str = "", status: str = ""):
+    return manager.list_jobs(max(0, offset), max(0, min(limit, 200)), q, kind, status)
+
+
+@app.get("/api/summary")
+async def summary():
+    """Сводка для страницы: очередь, текущая рассылка, отправлено за сегодня."""
+    out = manager.summary()
+    since = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    today = None
+    if db.enabled():
+        try:
+            today = await db.log_counts_since(since)  # по журналу push_log
+        except Exception as e:
+            logger.warning("Сводка: не удалось прочитать push_log: {}", e)
+    if today is None:  # без БД - по рассылкам, созданным сегодня
+        day = since.strftime("%Y-%m-%d")
+        jobs = [j for j in manager.jobs.values() if j.created_at.startswith(day)]
+        today = {k: sum(getattr(j, k) for j in jobs) for k in ("ok", "error", "unknown")}
+    out["today"] = {k: today.get(k, 0) for k in ("ok", "error", "unknown")}
+    return out
 
 
 @app.post("/api/jobs")

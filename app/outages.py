@@ -108,6 +108,8 @@ def summary(rec: dict) -> dict:
         "feeder_name": rec.get("feeder_name"),
         "address": rec.get("address"),
         "tp_count": len(tp_ids(rec)),
+        "tp_names": ", ".join(t.get("name") or "" for t in rec.get("transformer_list") or [])
+                    or (rec.get("tp_name") or ""),
         "feeder": rec.get("feeder"),
         "fields": fields(rec),
         "warning": warn,

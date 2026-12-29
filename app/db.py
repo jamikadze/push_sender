@@ -149,6 +149,13 @@ async def outages_with_campaign(outage_ids: list[int]) -> set[int]:
     return {r["outage_id"] for r in rows}
 
 
+async def log_counts_since(since) -> dict[str, int]:
+    """Сколько отправок по статусам в push_log с момента since: {"ok": n, ...}."""
+    p = await pool()
+    rows = await p.fetch("SELECT status, count(*) n FROM push_log WHERE sent_at >= $1 GROUP BY 1", since)
+    return {r["status"]: r["n"] for r in rows}
+
+
 async def sent_by_outage(outage_ids: list[int]) -> dict[int, int]:
     """Сколько абонентов уже получили push по каждому отключению."""
     if not outage_ids:

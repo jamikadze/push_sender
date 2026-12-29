@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>История рассылок — Push-уведомления</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<main>
+  <div class="page-head">
+    <div class="grow">
+      <h1>История рассылок</h1>
+      <div class="sub" id="subtitle">Все рассылки, новые сверху. Отчёт по каждой можно скачать в CSV.</div>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <label class="search">
+      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m11 11 3.5 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      <input type="search" id="q" placeholder="Название, ПС, фидер или номер записи журнала" aria-label="Поиск по рассылкам">
+    </label>
+    <div class="seg" id="kinds" role="group" aria-label="Источник">
+      <button type="button" data-kind="" aria-pressed="true">Все</button>
+      <button type="button" data-kind="auto" aria-pressed="false">Автоматические</button>
+      <button type="button" data-kind="outage" aria-pressed="false">По отключениям</button>
+      <button type="button" data-kind="file" aria-pressed="false">Разовые</button>
+    </div>
+  </div>
+  <div class="toolbar">
+    <div class="seg" id="statuses" role="group" aria-label="Статус">
+      <button type="button" data-status="" aria-pressed="true">Любой статус</button>
+      <button type="button" data-status="active" aria-pressed="false">Отправляются</button>
+      <button type="button" data-status="queued" aria-pressed="false">В очереди</button>
+      <button type="button" data-status="paused" aria-pressed="false">На паузе</button>
+      <button type="button" data-status="done" aria-pressed="false">Отправлены</button>
+      <button type="button" data-status="problems" aria-pressed="false">С ошибками</button>
+      <button type="button" data-status="cancelled" aria-pressed="false">Отменены</button>
+    </div>
+  </div>
+
+  <div class="table-wrap">
+    <table class="grid">
+      <thead>
+        <tr>
+          <th scope="col">Рассылка</th>
+          <th scope="col">Статус</th>
+          <th scope="col" style="min-width:200px">Ход отправки</th>
+          <th scope="col" class="hide-sm">Создана</th>
+          <th scope="col"><span class="hidden">Действия</span></th>
+        </tr>
+      </thead>
+      <tbody id="rows"><tr><td colspan="5" class="empty">Загрузка…</td></tr></tbody>
+    </table>
+  </div>
+  <div class="pager" id="pager"></div>
+</main>
+
+<script src="/static/common.js"></script>
+<script src="/static/jobs.js"></script>
+</body>
+</html>

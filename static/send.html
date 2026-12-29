@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Разовая рассылка — Push-уведомления</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<main style="max-width:880px">
+  <div class="page-head">
+    <div class="grow">
+      <h1>Разовая рассылка</h1>
+      <div class="sub">Свой текст одному человеку, списку номеров или по файлу Excel. Не связана с журналом отключений.</div>
+    </div>
+  </div>
+
+  <div class="steps">
+    <section class="panel panel-pad step" id="step1" aria-labelledby="s1">
+      <span class="n">1</span>
+      <div class="body">
+        <div class="row" style="justify-content:space-between">
+          <h2 id="s1">Кому отправить</h2>
+          <div class="seg" role="group" aria-label="Как указать получателей">
+            <button type="button" data-src="list" aria-pressed="true">Список номеров</button>
+            <button type="button" data-src="file" aria-pressed="false">Файл Excel / CSV</button>
+          </div>
+        </div>
+        <div id="srcList">
+          <textarea id="logins" rows="4" placeholder="Логины через запятую, пробел или с новой строки: 480002571, 22001500163"></textarea>
+          <div class="row" style="margin-top:8px">
+            <button type="button" class="ghost" id="loginsBtn">Проверить список</button>
+            <span class="muted" style="font-size:13px">Для одного человека впишите один номер.</span>
+          </div>
+        </div>
+        <label class="drop hidden" id="drop">
+          <input type="file" id="file" accept=".xlsx,.csv,.txt" hidden>
+          <span id="dropText"><b>Перетащите файл сюда</b> или нажмите, чтобы выбрать<br>
+            <span class="dim" style="font-size:13px">Логины в первой колонке или в колонке «login». Лучше .xlsx: в нём не бывает проблем с кодировкой.</span></span>
+        </label>
+        <div id="uploadInfo" class="hidden"></div>
+      </div>
+    </section>
+
+    <section class="panel panel-pad step" id="step2" aria-labelledby="s2">
+      <span class="n">2</span>
+      <div class="body">
+        <h2 id="s2">Напишите текст</h2>
+        <div class="chips" data-for="message">
+          <span class="chips letters"></span>
+          <span id="fieldsBox" class="chips hidden">
+            <span class="dim">|</span>
+            <span class="muted" style="font-size:13px">Из файла:</span>
+            <span id="fieldBtns" class="chips"></span>
+          </span>
+        </div>
+        <textarea id="message" rows="7" placeholder="Урматтуу абонент! … / Уважаемый абонент! …"></textarea>
+        <div class="row">
+          <span id="textStats" class="muted" style="font-size:13px"></span>
+          <span style="flex:1"></span>
+          <button type="button" id="fixBtn" class="ghost small hidden">Исправить символы</button>
+        </div>
+        <ul id="textWarnings" class="notes"></ul>
+        <div class="muted" style="font-size:13px">Чтобы у каждого был свой текст, вставьте <code>{колонка}</code> из файла,
+          например: <code>лицевой счёт изменён с {cspot} на {cspotnew}</code>.</div>
+        <div id="previewBox" class="hidden">
+          <span class="field-label">Так увидят получатели</span>
+          <div id="preview" style="display:grid;gap:8px"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel panel-pad step" id="step3" aria-labelledby="s3">
+      <span class="n">3</span>
+      <div class="body">
+        <h2 id="s3">Проверьте и отправьте</h2>
+        <div class="row">
+          <input id="testLogin" inputmode="numeric" placeholder="Свой логин для теста">
+          <button type="button" id="testBtn" class="ghost">Отправить тест</button>
+        </div>
+        <div id="testResult" style="font-size:13px"></div>
+        <div class="row">
+          <input id="jobName" placeholder="Название рассылки, чтобы найти её в истории (необязательно)">
+        </div>
+        <div class="row">
+          <button type="button" id="startBtn" class="go" disabled>Отправить</button>
+          <span id="startHint" class="muted" style="font-size:13px">Укажите получателей и напишите текст.</span>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script src="/static/common.js"></script>
+<script src="/static/send.js"></script>
+</body>
+</html>
