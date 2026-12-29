@@ -82,3 +82,19 @@ code { background: #eef1f5; padding: 1px 4px; border-radius: 4px; }
 .badge.cancelled { background: #ffebe9; color: var(--err); }
 .badge.paused { background: var(--warn-bg); color: var(--warn); }
 .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+
+.tabs { display: flex; gap: 6px; margin-bottom: 12px; }
+.tab { background: #fff; color: var(--text); border-color: var(--border); }
+.tab.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+.outages { max-height: 420px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; margin-top: 8px; }
+.outages table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.outages th, .outages td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+.outages th { position: sticky; top: 0; background: #f7f9fc; font-weight: 600; }
+.outages tr.selected td { background: #f0f6ff; }
+.outages td.num { text-align: right; white-space: nowrap; }
+.outages .warn { color: var(--warn); }
+.check { display: flex; align-items: center; gap: 6px; font-size: 14px; }
+.check input { width: auto; }
+.auto-list { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
+.auto-list li { margin-bottom: 4px; }
+.badge.auto { background: #f3e8ff; color: #6f42c1; }

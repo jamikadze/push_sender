@@ -25,7 +25,138 @@ async function api(url, opts = {}) {
 // ---------- конфиг ----------
 api("/api/config").then((c) => {
   $("cfg").textContent = `${c.push_base_url} · режим ${c.push_mode} · потоков ${c.concurrency}`;
+  if (c.outages_enabled) {
+    $("outagesHint").textContent = `Вид: «${c.outage_type}», на ${c.outage_days} дн. вперёд`;
+    loadOutages();
+    initAuto(c);
+  } else {
+    $("tabOutages").classList.add("hidden");
+    showTab("file");
+  }
 }).catch(() => {});
+
+// ---------- вкладки получателей ----------
+function showTab(name) {
+  document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
+  $("paneOutages").classList.toggle("hidden", name !== "outages");
+  $("paneFile").classList.toggle("hidden", name !== "file");
+}
+document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => showTab(t.dataset.tab)));
+
+// ---------- автоматическая рассылка ----------
+async function initAuto(c) {
+  $("autoCard").classList.remove("hidden");
+  $("autoType").textContent = c.outage_type;
+  $("autoFieldBtns").innerHTML = c.outage_fields.map((f) =>
+    `<button type="button" class="field" data-field="${esc(f)}">{${esc(f)}}</button>`).join("");
+  try {
+    const t = await api("/api/auto/template");
+    $("autoMsg").value = t.message || "";
+    $("autoEnabled").checked = !!t.enabled;
+    $("autoSaved").textContent = t.updated_at ? `сохранён ${new Date(t.updated_at).toLocaleString("ru-RU")}` : "шаблон ещё не задан";
+  } catch (e) { $("autoSaved").textContent = e.message; }
+}
+$("autoFieldBtns").addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-field]");
+  if (!btn) return;
+  const ta = $("autoMsg"), ins = `{${btn.dataset.field}}`;
+  const { selectionStart: a, selectionEnd: b, value } = ta;
+  ta.value = value.slice(0, a) + ins + value.slice(b);
+  ta.selectionStart = ta.selectionEnd = a + ins.length;
+  ta.focus();
+});
+$("autoSave").addEventListener("click", async () => {
+  try {
+    const t = await api("/api/auto/template", {
+      method: "PUT", json: { message: $("autoMsg").value, enabled: $("autoEnabled").checked },
+    });
+    $("autoMsg").value = t.message;
+    $("autoSaved").textContent = `сохранён ${new Date(t.updated_at).toLocaleString("ru-RU")}` +
+      (t.enabled ? "" : " · выключена");
+  } catch (e) { alert(e.message); }
+});
+$("autoDry").addEventListener("click", async () => {
+  const out = $("autoResult");
+  out.classList.remove("hidden");
+  out.innerHTML = "Проверка…";
+  try {
+    const r = await api("/api/auto/run?dry_run=1", { method: "POST" });
+    out.innerHTML =
+      `<div>Отключений: ${fmt(r.outages)} · уже разосланы раньше: ${fmt(r.existing)} · ` +
+      `будет новых рассылок: <b>${fmt(r.created.length)}</b> (${fmt(r.abonents)} абонентов) · ` +
+      `пропущено: <span class="${r.skipped.length ? "err" : ""}">${fmt(r.skipped.length)}</span></div>` +
+      (r.enabled ? "" : `<div class="err">Шаблон выключен — планировщик сейчас ничего не отправит.</div>`) +
+      (r.created.length ? `<ul class="auto-list">` + r.created.slice(0, 20).map((c) =>
+        `<li>${esc(c.title)} — ${fmt(c.count)} абон.<div class="muted">${esc(c.text)}</div></li>`).join("") +
+        (r.created.length > 20 ? `<li class="muted">… ещё ${r.created.length - 20}</li>` : "") + `</ul>` : "") +
+      (r.skipped.length ? `<details><summary class="muted">Пропущенные</summary><ul class="auto-list">` +
+        r.skipped.map((k) => `<li>${esc(k.title)}: <span class="err">${esc(k.reason)}</span></li>`).join("") +
+        `</ul></details>` : "");
+  } catch (e) { out.innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+});
+
+// ---------- журнал отключений ----------
+const dtFmt = (s) => (s ? s.slice(8, 10) + "." + s.slice(5, 7) + " " + s.slice(11, 16) : "—");
+
+async function loadOutages() {
+  const box = $("outages");
+  box.innerHTML = `<p class="muted" style="padding:8px">Загрузка…</p>`;
+  try {
+    const r = await api("/api/outages");
+    if (!r.items.length) {
+      box.innerHTML = `<p class="muted" style="padding:8px">Отключений не найдено.</p>`;
+      return;
+    }
+    box.innerHTML = `<table><thead><tr>
+        <th>Отключение</th><th>Включение</th><th>РЭС / ПС / фидер</th><th>Адрес</th>
+        <th class="num">ТП</th><th class="num">Абонентов</th><th class="num">Отправлено</th><th></th>
+      </tr></thead><tbody>` +
+      r.items.map((o) => `<tr data-id="${o.id}" class="${state.upload?.outage?.id === o.id ? "selected" : ""}">
+        <td>${esc(dtFmt(o.outage_date))}</td>
+        <td>${esc(dtFmt(o.recovery_date))}${o.warning ? `<div class="warn">${esc(o.warning)}</div>` : ""}</td>
+        <td>${esc(o.region_name || "")}<div class="muted">${esc(o.substation_name || "")} / ${esc(o.feeder_name || "")}</div></td>
+        <td>${esc(o.address || "")}</td>
+        <td class="num">${o.tp_count || "фидер"}</td>
+        <td class="num">${fmt(o.abonents)}</td>
+        <td class="num ${o.sent ? "ok" : "muted"}">${fmt(o.sent)}</td>
+        <td><button type="button" class="small" data-pick="${o.id}" ${o.abonents > o.sent ? "" : "disabled"}>Выбрать</button></td>
+      </tr>`).join("") + `</tbody></table>`;
+  } catch (e) {
+    box.innerHTML = `<p class="err" style="padding:8px">${esc(e.message)}</p>`;
+  }
+}
+$("outagesReload").addEventListener("click", loadOutages);
+
+$("outages").addEventListener("click", async (e) => {
+  const btn = e.target.closest("button[data-pick]");
+  if (!btn) return;
+  const info = $("uploadInfo");
+  info.classList.remove("hidden");
+  info.innerHTML = "Подбор получателей…";
+  state.upload = null;
+  showFields([]);
+  updateStart();
+  try {
+    const r = await api(`/api/outages/${btn.dataset.pick}/recipients`, { method: "POST" });
+    state.upload = r;
+    document.querySelectorAll("#outages tr").forEach((tr) =>
+      tr.classList.toggle("selected", tr.dataset.id === String(r.outage.id)));
+    const f = r.outage.fields;
+    info.innerHTML =
+      `<div>${esc(r.source)}</div>` +
+      `<div>Получателей: <b class="ok">${fmt(r.count)}</b>` +
+      (r.already ? ` · уже получили раньше: ${fmt(r.already)} (пропущены)` : "") +
+      (r.invalid ? ` · некорректных ЛС: <span class="err">${fmt(r.invalid)}</span>` : "") + `</div>` +
+      `<div class="muted">{дата}=${esc(f["дата"])} · {с}=${esc(f["с"])} · {до}=${esc(f["до"])}` +
+      ` · {адрес}=${esc(f["адрес"] || "—")}</div>` +
+      (r.outage.warning ? `<div class="err">${esc(r.outage.warning)}</div>` : "") +
+      `<div class="muted">Пример ЛС: ${r.sample.map(esc).join(", ")}</div>`;
+    showFields(r.fields, "Подставить из отключения:");
+  } catch (err) {
+    info.innerHTML = `<span class="err">${esc(err.message)}</span>`;
+  }
+  loadPreview();
+});
 
 // ---------- текст ----------
 const msg = $("message");
@@ -92,7 +223,7 @@ async function loadPreview() {
   }
   card.classList.remove("hidden");
   if (!state.upload) {
-    $("preview").innerHTML = `<span class="muted">В тексте есть подстановки — загрузите файл, чтобы увидеть результат.</span>`;
+    $("preview").innerHTML = `<span class="muted">В тексте есть подстановки — выберите получателей, чтобы увидеть результат.</span>`;
     state.previewOk = false;
     updateStart();
     return;
@@ -168,7 +299,8 @@ async function uploadFile(file) {
   loadPreview();
 }
 
-function showFields(fields) {
+function showFields(fields, label = "Подставить из файла:") {
+  $("fieldsLabel").textContent = label;
   $("fieldsBar").classList.toggle("hidden", !fields.length);
   $("fieldBtns").innerHTML = fields.map((f) =>
     `<button type="button" class="field" data-field="${esc(f)}">{${esc(f)}}</button>`).join("");
@@ -180,7 +312,7 @@ function updateStart() {
   $("startBtn").disabled = !ready;
   $("startHint").textContent = ready
     ? `Будет отправлено ${fmt(state.upload.count)} уведомлений.`
-    : (state.textOk && state.upload ? "Исправьте ошибку подстановки выше." : "Введите текст и загрузите файл с получателями.");
+    : (state.textOk && state.upload ? "Исправьте ошибку подстановки выше." : "Введите текст и выберите получателей.");
 }
 
 $("testBtn").addEventListener("click", async () => {
@@ -218,6 +350,7 @@ $("startBtn").addEventListener("click", async () => {
     $("uploadInfo").classList.add("hidden");
     $("jobName").value = "";
     loadJobs();
+    if (!$("tabOutages").classList.contains("hidden")) loadOutages();
   } catch (e) {
     alert(e.message);
   }
@@ -248,7 +381,7 @@ function jobHtml(j) {
   return `<div class="job" data-id="${esc(j.id)}">
     <div class="job-head">
       <span class="job-title">${esc(j.name)}</span>
-      <span class="badge ${["running", "pausing", "cancelling"].includes(j.status) ? "running" : esc(j.status)}">${esc(STATUS[j.status] || j.status)}</span>
+      <span>${j.auto ? `<span class="badge auto">авто</span> ` : ""}${j.queued ? `<span class="badge">в очереди</span> ` : ""}<span class="badge ${["running", "pausing", "cancelling"].includes(j.status) ? "running" : esc(j.status)}">${esc(STATUS[j.status] || j.status)}</span></span>
     </div>
     <div class="job-msg">${esc(j.message)}</div>
     <div class="bar">

@@ -39,6 +39,22 @@ class Settings:
     LOG_RETENTION_DAYS: int = _int("LOG_RETENTION_DAYS", 30)
 
     DATA_DIR: Path = Path(os.environ.get("DATA_DIR", BASE_DIR / "data"))
+    # PostgreSQL: таблица abonents (получатели) и журнал push_log
+    DATABASE_URL: str = os.environ.get("DATABASE_URL", "")
+    # Кому шлём: abonents.cust_type
+    PUSH_CUST_TYPE: int = _int("PUSH_CUST_TYPE", 1)
+
+    # Журнал отключений: отсюда берём, кого затрагивает отключение
+    OUTAGE_JOURNAL_URL: str = os.environ.get("OUTAGE_JOURNAL_URL", "")
+    OUTAGE_JOURNAL_LOGIN: str = os.environ.get("OUTAGE_JOURNAL_LOGIN", "")
+    OUTAGE_JOURNAL_PASSWORD: str = os.environ.get("OUTAGE_JOURNAL_PASSWORD", "")
+    # Какие записи показывать (поле type журнала); пусто - все
+    OUTAGE_TYPE: str = os.environ.get("OUTAGE_TYPE", "регулировочный")
+    # На сколько дней вперёд смотреть
+    OUTAGE_DAYS_AHEAD: int = max(1, _int("OUTAGE_DAYS_AHEAD", 10))
+    # Токен для POST /api/auto/run (заголовок X-Auto-Token или ?token=); пусто - без проверки
+    AUTO_TOKEN: str = os.environ.get("AUTO_TOKEN", "")
+
     HOST: str = os.environ.get("HOST", "0.0.0.0")
     PORT: int = _int("PORT", 5001)
 

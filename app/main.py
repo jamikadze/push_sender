@@ -4,20 +4,22 @@ import mimetypes
 mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
 
+import asyncio
 import json
+import secrets
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
 from pydantic import BaseModel
 
-from . import template, text_check
+from . import db, outages, template, text_check
 from .config import BASE_DIR, settings
 from .jobs import JobConflict, JobManager
 from .log import setup_logging
@@ -41,9 +43,13 @@ async def lifespan(app: FastAPI):
     )
     manager.load()
     logger.info("Загружено рассылок: {}", len(manager.jobs))
+    if manager.queue:
+        logger.info("В очереди автоматических рассылок: {}", len(manager.queue))
+        manager.kick()
     yield
     logger.info("Остановка сервера")
     await manager.shutdown()
+    await db.close()
 
 
 app = FastAPI(title="Push-рассылка", lifespan=lifespan)
@@ -76,6 +82,11 @@ class JobIn(BaseModel):
 
 class RetryIn(BaseModel):
     include_unknown: bool = False
+
+
+class TemplateIn(BaseModel):
+    message: str
+    enabled: bool = True
 
 
 # ---------- helpers ----------
@@ -121,7 +132,7 @@ def _personalize(message: str, payload: dict) -> dict[str, dict[str, str]] | Non
     if missing:
         have = ", ".join("{" + f + "}" for f in fields) or "нет (в первой строке файла нет заголовков)"
         raise HTTPException(
-            400, f"В файле нет колонок: {', '.join('{' + m + '}' for m in missing)}. Есть: {have}"
+            400, f"Нет таких подстановок: {', '.join('{' + m + '}' for m in missing)}. Есть: {have}"
         )
     rows = payload.get("values") or {}
     values: dict[str, dict[str, str]] = {}
@@ -157,6 +168,10 @@ async def get_config():
         "min_login_digits": settings.MIN_LOGIN_DIGITS,
         "max_login_digits": settings.MAX_LOGIN_DIGITS,
         "max_upload_mb": settings.MAX_UPLOAD_MB,
+        "outages_enabled": outages.enabled() and db.enabled(),
+        "outage_type": settings.OUTAGE_TYPE,
+        "outage_days": settings.OUTAGE_DAYS_AHEAD,
+        "outage_fields": outages.FIELD_NAMES,
     }
 
 
@@ -210,6 +225,165 @@ async def upload(file: UploadFile = File(...)):
     }
 
 
+# ---------- получатели из журнала отключений ----------
+def _need_outages() -> None:
+    if not (outages.enabled() and db.enabled()):
+        raise HTTPException(400, "Не настроены OUTAGE_JOURNAL_* или DATABASE_URL в .env")
+
+
+@app.get("/api/outages")
+async def list_outages():
+    """Ближайшие отключения нужного вида: сколько абонентов затронуто и скольким уже отправлено."""
+    _need_outages()
+    try:
+        recs = await outages.upcoming()
+    except Exception as e:
+        logger.warning("Журнал отключений недоступен: {}", e)
+        raise HTTPException(502, f"Журнал отключений недоступен: {e}")
+    counts = await db.count_recipients_many([(r["id"], outages.tp_ids(r), r.get("feeder")) for r in recs])
+    sent = await db.sent_by_outage([r["id"] for r in recs])
+    items = []
+    for r in recs:
+        item = outages.summary(r)
+        item["abonents"] = counts.get(r["id"], 0)
+        item["sent"] = sent.get(r["id"], 0)
+        items.append(item)
+    return {"items": items}
+
+
+@app.post("/api/outages/{record_id}/recipients")
+async def outage_recipients(record_id: int):
+    """Готовит получателей по отключению - дальше как с загруженным файлом."""
+    _need_outages()
+    try:
+        rec = await outages.get(record_id)
+    except outages.OutageError as e:
+        raise HTTPException(502, str(e))
+    logins, already = await db.recipients(outages.tp_ids(rec), rec.get("feeder"), record_id)
+    bad = [l for l in logins if not (l.isdigit() and settings.MIN_LOGIN_DIGITS <= len(l) <= settings.MAX_LOGIN_DIGITS)]
+    logins = [l for l in logins if l not in set(bad)]
+    if not logins:
+        raise HTTPException(400, "По этому отключению некому отправлять"
+                            + (f" (уже получили: {already})" if already else ""))
+    info = outages.summary(rec)
+    vals = info["fields"]
+    source = (f"Отключение №{record_id}: {vals['дата']} {vals['с']}–{vals['до']}, "
+              f"{info['substation_name'] or ''} / {info['feeder_name'] or ''}")
+    upload_id = uuid.uuid4().hex
+    payload = {
+        "source": source, "logins": logins, "outage_id": record_id,
+        "fields": outages.FIELD_NAMES,
+        "values": {l: {**vals, "лс": l} for l in logins},
+    }
+    _upload_path(upload_id).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    logger.info("Отключение {}: получателей {}, уже получили {}, некорректных ЛС {}",
+                record_id, len(logins), already, len(bad))
+    return {
+        "upload_id": upload_id, "source": source, "count": len(logins),
+        "already": already, "invalid": len(bad), "invalid_samples": bad[:5],
+        "sample": logins[:5], "fields": outages.FIELD_NAMES,
+        "outage": info,
+    }
+
+
+# ---------- автоматическая рассылка ----------
+_auto_lock = asyncio.Lock()
+
+
+def _check_template(message: str) -> str:
+    message = _check_message(message)
+    unknown = template.unknown(message, outages.FIELD_NAMES)
+    if unknown:
+        raise HTTPException(400, "Нет таких подстановок: " + ", ".join("{" + u + "}" for u in unknown)
+                            + ". Есть: " + ", ".join("{" + f + "}" for f in outages.FIELD_NAMES))
+    return message
+
+
+@app.get("/api/auto/template")
+async def get_template():
+    _need_outages()
+    tpl = await db.get_template(settings.OUTAGE_TYPE)
+    return tpl or {"outage_type": settings.OUTAGE_TYPE, "message": "", "enabled": False, "updated_at": None}
+
+
+@app.put("/api/auto/template")
+async def put_template(body: TemplateIn):
+    _need_outages()
+    message = _check_template(body.message)
+    tpl = await db.save_template(settings.OUTAGE_TYPE, message, body.enabled)
+    logger.info("Шаблон автоматической рассылки «{}» сохранён (включён: {})", settings.OUTAGE_TYPE, body.enabled)
+    return tpl
+
+
+@app.post("/api/auto/run")
+async def auto_run(dry_run: bool = False, token: str = "", x_auto_token: str = Header("")):
+    """Для планировщика: заводит рассылки по новым отключениям и ставит их в очередь.
+
+    Новое отключение - то, по которому рассылки ещё не было. Вызывать можно сколько
+    угодно раз: по одному отключению рассылка заводится один раз.
+    dry_run=1 - только показать, что было бы отправлено (токен не нужен).
+    """
+    _need_outages()
+    if not dry_run and settings.AUTO_TOKEN:
+        given = x_auto_token or token
+        if not secrets.compare_digest(given.encode(), settings.AUTO_TOKEN.encode()):
+            raise HTTPException(401, "Нужен токен: заголовок X-Auto-Token или ?token=")
+    async with _auto_lock:  # два одновременных вызова не заведут рассылку дважды
+        tpl = await db.get_template(settings.OUTAGE_TYPE)
+        if not tpl or not tpl["message"].strip():
+            raise HTTPException(400, f"Не задан шаблон текста для «{settings.OUTAGE_TYPE}»")
+        if not tpl["enabled"] and not dry_run:
+            return {"enabled": False, "created": [], "skipped": [], "existing": 0,
+                    "detail": "Автоматическая рассылка выключена в шаблоне"}
+        message = _check_template(tpl["message"])
+        try:
+            recs = await outages.upcoming()
+        except Exception as e:
+            logger.warning("Авторассылка: журнал отключений недоступен: {}", e)
+            raise HTTPException(502, f"Журнал отключений недоступен: {e}")
+
+        done = await db.outages_with_campaign([r["id"] for r in recs])
+        new = [r for r in recs if r["id"] not in done]
+        logins_by = await db.recipients_many([(r["id"], outages.tp_ids(r), r.get("feeder")) for r in new])
+        names = template.placeholders(message)
+        created, skipped = [], []
+        for r in new:
+            info = outages.summary(r)
+            f = info["fields"]
+            title = f"{f['дата']} {f['с']}–{f['до']} {info['substation_name'] or ''} / {info['feeder_name'] or ''}"
+            base = {"outage_id": r["id"], "title": title}
+            if info["warning"]:
+                skipped.append({**base, "reason": info["warning"]})
+                continue
+            logins = [l for l in logins_by.get(r["id"], [])
+                      if l.isdigit() and settings.MIN_LOGIN_DIGITS <= len(l) <= settings.MAX_LOGIN_DIGITS]
+            if not logins:
+                skipped.append({**base, "reason": "нет абонентов"})
+                continue
+            text, empty = template.render(message, {**f, "лс": logins[0]})
+            if empty:
+                skipped.append({**base, "reason": "пустые подстановки: " + ", ".join("{" + e + "}" for e in empty)})
+                continue
+            item = {**base, "count": len(logins), "text": text}
+            if not dry_run:
+                values = {l: {**{n: f.get(n, "") for n in names}, "лс": l} for l in logins} if names else None
+                job = manager.create(f"Авто: {title}", message, f"Отключение №{r['id']}: {title}",
+                                     logins, values, r["id"], auto=True)
+                await manager.attach_campaign(job)
+                manager.enqueue(job.id)
+                item["job_id"] = job.id
+            created.append(item)
+        if not dry_run:
+            manager.kick()  # и продолжит очередь, если она стояла
+        total = sum(c["count"] for c in created)
+        logger.info("Авторассылка{}: отключений {}, уже было {}, новых рассылок {} ({} абонентов), пропущено {}",
+                    " (проверка)" if dry_run else "", len(recs), len(done), len(created), total, len(skipped))
+        for sk in skipped:
+            logger.warning("Авторассылка: пропущено отключение {} ({}): {}", sk["outage_id"], sk["title"], sk["reason"])
+        return {"enabled": tpl["enabled"], "dry_run": dry_run, "outages": len(recs), "existing": len(done),
+                "created": created, "skipped": skipped, "abonents": total, "queue": len(manager.queue)}
+
+
 @app.post("/api/preview")
 async def preview(body: PreviewIn):
     """Как будет выглядеть текст у первых получателей (для текста с подстановками)."""
@@ -260,7 +434,10 @@ async def create_job(body: JobIn):
     message = _check_message(body.message)
     payload = _load_upload(body.upload_id)
     values = _personalize(message, payload)
-    job = manager.create(body.name.strip(), message, payload["source"], payload["logins"], values)
+    outage_id = payload.get("outage_id")
+    job = manager.create(body.name.strip(), message, payload["source"], payload["logins"], values, outage_id)
+    if outage_id:
+        await manager.attach_campaign(job)
     _upload_path(body.upload_id).unlink(missing_ok=True)
     if body.start:
         try:
@@ -293,7 +470,10 @@ async def pause_job(job_id: str):
 @app.post("/api/jobs/{job_id}/cancel")
 async def cancel_job(job_id: str):
     _job_or_404(job_id)
-    return manager.cancel(job_id).public()
+    job = manager.cancel(job_id)
+    if job.status == "cancelled":
+        await manager.sync_status(job)
+    return job.public()
 
 
 @app.post("/api/jobs/{job_id}/retry")
@@ -305,8 +485,11 @@ async def retry_job(job_id: str, body: RetryIn):
     if not logins:
         raise HTTPException(400, "Нет логинов для повтора")
     new = manager.create(
-        f"{job.name} — повтор", job.message, job.source, logins, manager.read_values(job) or None
+        f"{job.name} — повтор", job.message, job.source, logins, manager.read_values(job) or None,
+        job.outage_id,
     )
+    if job.campaign_id:
+        await manager.attach_campaign(new)
     return new.public()
 
 

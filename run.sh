@@ -11,4 +11,4 @@ if [ ! -x venv/bin/python ]; then
 fi
 if [ ! -f .env ] && [ -f .env.example ]; then cp .env.example .env; fi
 
-exec venv/bin/python -m app.main
+exec venv/bin/python run.py

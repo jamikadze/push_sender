@@ -10,4 +10,4 @@ if not exist venv (
 )
 if not exist .env copy .env.example .env >nul
 
-venv\Scripts\python -m app.main
+venv\Scripts\python run.py

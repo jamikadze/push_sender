@@ -25,7 +25,7 @@
       <button type="button" class="letter" data-ch="Ү">Ү</button>
     </div>
     <div id="fieldsBar" class="toolbar hidden">
-      <span class="muted">Подставить из файла:</span>
+      <span class="muted" id="fieldsLabel">Подставить из файла:</span>
       <span id="fieldBtns" class="toolbar" style="margin:0"></span>
     </div>
     <textarea id="message" rows="8" placeholder="Урматтуу абонент! … / Уважаемый абонент! …"></textarea>
@@ -34,17 +34,34 @@
       <button type="button" id="fixBtn" class="secondary hidden">Исправить символы автоматически</button>
     </div>
     <ul id="textWarnings" class="warnings"></ul>
-    <p class="muted" style="margin:8px 0 0">Чтобы у каждого был свой текст, вставьте <code>{имя колонки}</code>
-      из файла, например: <code>лицевой счет изменен с {cspot} на {cspotnew}</code></p>
+    <p class="muted" style="margin:8px 0 0">Подстановки: для отключения — <code>{дата}</code> <code>{с}</code> <code>{до}</code>
+      <code>{адрес}</code> <code>{фидер}</code> <code>{пс}</code> <code>{рэс}</code> <code>{лс}</code>, например:
+      <code>{дата} с {с} до {до} будет отключение электроэнергии</code>.
+      Для файла — <code>{имя колонки}</code>, например: <code>лицевой счет изменен с {cspot} на {cspotnew}</code></p>
   </section>
 
   <section class="card">
     <h2>2. Получатели</h2>
+    <div class="tabs">
+      <button type="button" class="tab active" data-tab="outages" id="tabOutages">Журнал отключений</button>
+      <button type="button" class="tab" data-tab="file">Файл</button>
+    </div>
+    <div id="paneOutages">
+      <div class="row" style="margin-top:0">
+        <span id="outagesHint" class="muted"></span>
+        <button type="button" id="outagesReload" class="small secondary">Обновить</button>
+      </div>
+      <div id="outages" class="outages"><p class="muted">Загрузка…</p></div>
+      <p class="muted" style="margin:8px 0 0">Получатели — абоненты на ТП из записи журнала (если ТП не указаны — на фидере).
+        Кому по этому отключению уже отправлено, повторно не отправляется. Каждая отправка пишется в журнал push_log.</p>
+    </div>
+    <div id="paneFile" class="hidden">
     <label id="drop" class="drop">
       <input type="file" id="file" accept=".xlsx,.csv,.txt" hidden>
       <span id="dropText">Перетащите файл сюда или нажмите, чтобы выбрать<br>
         <small class="muted">.xlsx (рекомендуется), .csv (UTF-8), .txt — логины в первой колонке или в колонке «login»</small></span>
     </label>
+    </div>
     <div id="uploadInfo" class="info hidden"></div>
   </section>
 
@@ -64,7 +81,27 @@
       <input id="jobName" placeholder="Название рассылки (необязательно)">
       <button type="button" id="startBtn" disabled>Запустить рассылку</button>
     </div>
-    <p id="startHint" class="muted">Введите текст и загрузите файл с получателями.</p>
+    <p id="startHint" class="muted">Введите текст и выберите получателей.</p>
+  </section>
+
+  <section id="autoCard" class="card hidden">
+    <h2>Автоматическая рассылка по новым отключениям</h2>
+    <p class="muted" style="margin-top:0">Планировщик вызывает <code>POST /api/auto/run</code> с заголовком
+      <code>X-Auto-Token</code> (значение — <code>AUTO_TOKEN</code> из .env). По каждому новому отключению вида
+      «<span id="autoType"></span>» заводится рассылка с этим текстом и отправляется по очереди.
+      По одному отключению рассылка заводится один раз — вызывать можно хоть каждые 15 минут.</p>
+    <div class="toolbar">
+      <span class="muted">Подставить:</span>
+      <span id="autoFieldBtns" class="toolbar" style="margin:0"></span>
+    </div>
+    <textarea id="autoMsg" rows="5" placeholder="{дата} с {с} до {до} будет отключение электроэнергии"></textarea>
+    <div class="row">
+      <label class="check"><input type="checkbox" id="autoEnabled"> Включена</label>
+      <button type="button" id="autoSave">Сохранить шаблон</button>
+      <button type="button" id="autoDry" class="secondary">Проверить без отправки</button>
+      <span id="autoSaved" class="muted"></span>
+    </div>
+    <div id="autoResult" class="info hidden"></div>
   </section>
 
   <section class="card">

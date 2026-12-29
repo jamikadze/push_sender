@@ -7,8 +7,11 @@
   results.csv  - результат по каждому логину (UTF-8 с BOM, разделитель ";",
                  открывается в Excel без «кракозябр»)
 
-results.csv - источник истины: при возобновлении пропускаются все логины,
-которые там уже есть. Строка пишется сразу после ответа сервиса, поэтому
+Рассылка из журнала отключений (campaign_id задан) дополнительно пишет
+каждую отправку в PostgreSQL push_log: какому ЛС, какой текст, когда, результат.
+
+При возобновлении пропускаются все логины, которые уже есть в results.csv
+или в push_log. Строка пишется сразу после ответа сервиса, поэтому
 после сбоя/перезапуска повторно могут уйти максимум PUSH_CONCURRENCY сообщений,
 которые были «в полёте» в момент падения.
 """
@@ -24,11 +27,12 @@ from pathlib import Path
 
 from loguru import logger
 
-from . import template
+from . import db, template
 from .config import settings
 from .sender import make_client, send_push
 
 ACTIVE = {"running", "pausing", "cancelling"}
+RESTART_NOTE = "Сервер был перезапущен во время рассылки"
 
 
 def _now() -> str:
@@ -51,6 +55,9 @@ class Job:
     finished_at: str | None = None
     last_error: str | None = None
     personalized: bool = False  # текст с подстановками {колонка}
+    campaign_id: int | None = None  # push_campaigns.id - пишем журнал в БД
+    outage_id: int | None = None    # запись журнала отключений
+    auto: bool = False              # создана эндпоинтом /api/auto/run, идёт через очередь
 
     def public(self) -> dict:
         d = asdict(self)
@@ -69,6 +76,9 @@ class JobManager:
         self.jobs: dict[str, Job] = {}
         self._task: asyncio.Task | None = None
         self._stop: str | None = None  # None | "pause" | "cancel"
+        # Очередь автоматических рассылок: запускаются по одной, следующая - когда
+        # предыдущая завершена или отменена. Пауза оператора останавливает очередь.
+        self.queue: list[str] = []
 
     # ---------- хранение ----------
     def _dir(self, job_id: str) -> Path:
@@ -120,18 +130,24 @@ class JobManager:
             except Exception:
                 logger.exception("Не удалось прочитать {}", meta)
                 continue
-            if job.status in ACTIVE:
+            interrupted = job.status in ACTIVE
+            if interrupted:
                 # Сервер был остановлен во время рассылки - ставим на паузу,
                 # продолжить можно кнопкой.
                 self._recount(job)
                 job.status = "paused"
-                job.last_error = "Сервер был перезапущен во время рассылки"
+                job.last_error = RESTART_NOTE
                 self._save(job)
             self.jobs[job.id] = job
+            # Автоматические: ждавшие очереди и прерванные перезапуском продолжатся сами
+            if job.auto and (job.status == "ready" or interrupted or job.last_error == RESTART_NOTE):
+                self.queue.append(job.id)
+        self.queue.sort(key=lambda i: self.jobs[i].created_at)
 
     # ---------- операции ----------
     def list_jobs(self) -> list[dict]:
-        return [j.public() for j in sorted(self.jobs.values(), key=lambda j: j.created_at, reverse=True)]
+        return [{**j.public(), "queued": j.id in self.queue}
+                for j in sorted(self.jobs.values(), key=lambda j: j.created_at, reverse=True)]
 
     def get(self, job_id: str) -> Job:
         job = self.jobs.get(job_id)
@@ -140,7 +156,8 @@ class JobManager:
         return job
 
     def create(self, name: str, message: str, source: str, logins: list[str],
-               values: dict[str, dict[str, str]] | None = None) -> Job:
+               values: dict[str, dict[str, str]] | None = None,
+               outage_id: int | None = None, auto: bool = False) -> Job:
         job_id = datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         d = self._dir(job_id)
         d.mkdir(parents=True)
@@ -154,10 +171,48 @@ class JobManager:
         job = Job(
             id=job_id, name=name or source, message=message, source=source,
             total=len(logins), created_at=_now(), personalized=bool(values),
+            outage_id=outage_id, auto=auto,
         )
         self._save(job)
         self.jobs[job.id] = job
         return job
+
+    async def attach_campaign(self, job: Job) -> None:
+        """Заводит рассылку в push_campaigns - дальше каждая отправка идёт в push_log."""
+        job.campaign_id = await db.create_campaign(job.name, job.message, job.outage_id, job.id, job.auto)
+        self._save(job)
+
+    def enqueue(self, job_id: str) -> None:
+        if job_id not in self.queue:
+            self.queue.append(job_id)
+
+    def kick(self) -> Job | None:
+        """Запускает следующую рассылку из очереди, если сейчас ничего не идёт."""
+        if self.running_job():
+            return None
+        while self.queue:
+            job = self.jobs.get(self.queue[0])
+            if not job or job.status not in ("ready", "paused"):
+                self.queue.pop(0)  # отменена/завершена вручную
+                continue
+            self.queue.pop(0)
+            return self.start(job.id)
+        return None
+
+    async def sync_status(self, job: Job) -> None:
+        if not job.campaign_id:
+            return
+        try:
+            await db.set_campaign_status(job.campaign_id, job.status)
+        except Exception as e:
+            logger.error("[{}] не удалось обновить статус в push_campaigns: {}", job.id, e)
+
+    async def _done(self, job: Job) -> dict[str, str]:
+        """Кому уже отправляли: results.csv + push_log (если CSV или БД что-то не записали)."""
+        done = await asyncio.to_thread(self._read_results, job)
+        if job.campaign_id:
+            done = {**await db.logged(job.campaign_id), **done}
+        return done
 
     def failed_logins(self, job: Job, include_unknown: bool) -> list[str]:
         wanted = {"error", "unknown"} if include_unknown else {"error"}
@@ -221,7 +276,8 @@ class JobManager:
         f = None
         try:
             logins = await asyncio.to_thread(self._read_logins, job)
-            done = await asyncio.to_thread(self._read_results, job)
+            done = await self._done(job)
+            await self.sync_status(job)
             values = await asyncio.to_thread(self.read_values, job)
             pending = iter([l for l in logins if l not in done])
             logger.info(
@@ -247,6 +303,12 @@ class JobManager:
                         status, detail = await send_push(client, login, text)
                         writer.writerow([login, status, detail, _now()])
                         f.flush()
+                        if job.campaign_id:
+                            try:
+                                await db.log_send(job.campaign_id, login, text, status, detail)
+                            except Exception as e:
+                                # Сообщение уже ушло и записано в CSV - рассылку не останавливаем
+                                logger.error("[{}] {} не записан в push_log: {}", job.id, login, e)
                         setattr(job, status, getattr(job, status) + 1)
                         sent_now += 1
                         if status != "ok":
@@ -286,3 +348,13 @@ class JobManager:
             if f:
                 f.close()
             self._save(job)
+            await self.sync_status(job)
+            if job.status in ("done", "cancelled") and self.queue:
+                # следующая из очереди; после паузы очередь стоит
+                asyncio.get_running_loop().call_soon(self._kick_safe)
+
+    def _kick_safe(self) -> None:
+        try:
+            self.kick()
+        except Exception:
+            logger.exception("Не удалось запустить следующую рассылку из очереди")
