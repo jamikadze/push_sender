@@ -15,7 +15,9 @@ _lock = asyncio.Lock()
 
 
 class OutageError(Exception):
-    pass
+    def __init__(self, msg: str, status: int = 0) -> None:
+        super().__init__(msg)
+        self.status = status
 
 
 def enabled() -> bool:
@@ -43,7 +45,7 @@ async def _get(client: httpx.AsyncClient, path: str, params: dict) -> list | dic
             _token = None  # токен истёк - перелогиниваемся один раз
             continue
         if r.status_code != 200:
-            raise OutageError(f"Журнал отключений: HTTP {r.status_code} {r.text[:200]}")
+            raise OutageError(f"Журнал отключений: HTTP {r.status_code} {r.text[:200]}", r.status_code)
         return r.json()
     raise OutageError("Журнал отключений: нет доступа")
 
@@ -57,6 +59,11 @@ def _dt(s: str | None) -> datetime | None:
         return datetime.fromisoformat(s) if s else None
     except ValueError:
         return None
+
+
+def is_deleted(rec: dict) -> bool:
+    """Запись удалена в журнале: заполнен deleted_date (или deleted_at)."""
+    return bool(rec.get("deleted_date") or rec.get("deleted_at"))
 
 
 def tp_ids(rec: dict) -> list[int]:
@@ -125,7 +132,8 @@ async def upcoming() -> list[dict]:
                 break
             skip += 1000
     wanted = settings.OUTAGE_TYPE.strip().lower()
-    recs = [r for r in out if not wanted or (r.get("type") or "").strip().lower() == wanted]
+    recs = [r for r in out if not is_deleted(r)
+            and (not wanted or (r.get("type") or "").strip().lower() == wanted)]
     recs.sort(key=lambda r: r.get("outage_date") or "")
     logger.info("Журнал отключений: записей {}, вида «{}» {}", len(out), settings.OUTAGE_TYPE, len(recs))
     return recs
@@ -134,3 +142,24 @@ async def upcoming() -> list[dict]:
 async def get(record_id: int) -> dict:
     async with _client() as client:
         return await _get(client, f"/api/outage-journal/{record_id}", {})
+
+
+async def deleted_ids(record_ids: list[int]) -> set[int]:
+    """Какие из записей удалены: 404 или заполнен deleted_date.
+
+    Если журнал недоступен - считаем, что не удалены (рассылку не отменяем по ошибке сети).
+    """
+    out: set[int] = set()
+    async with _client() as client:
+        for rid in record_ids:
+            try:
+                rec = await _get(client, f"/api/outage-journal/{rid}", {})
+            except OutageError as e:
+                if e.status == 404:
+                    out.add(rid)
+                else:
+                    logger.warning("Не удалось проверить запись журнала {}: {}", rid, e)
+                continue
+            if is_deleted(rec):
+                out.add(rid)
+    return out

@@ -258,7 +258,11 @@ async def outage_recipients(record_id: int):
     try:
         rec = await outages.get(record_id)
     except outages.OutageError as e:
+        if e.status == 404:
+            raise HTTPException(404, "Запись удалена из журнала отключений")
         raise HTTPException(502, str(e))
+    if outages.is_deleted(rec):
+        raise HTTPException(400, "Запись удалена из журнала отключений (deleted_date)")
     logins, already = await db.recipients(outages.tp_ids(rec), rec.get("feeder"), record_id)
     bad = [l for l in logins if not (l.isdigit() and settings.MIN_LOGIN_DIGITS <= len(l) <= settings.MAX_LOGIN_DIGITS)]
     logins = [l for l in logins if l not in set(bad)]
@@ -325,8 +329,9 @@ async def auto_run(dry_run: bool = False, token: str = "", x_auto_token: str = H
     """
     _need_outages()
     if not dry_run and settings.AUTO_TOKEN:
-        given = x_auto_token or token
-        if not secrets.compare_digest(given.encode(), settings.AUTO_TOKEN.encode()):
+        expected = settings.AUTO_TOKEN.encode()
+        # достаточно верного токена в заголовке или в ?token= (в Swagger легко оставить в поле мусор)
+        if not any(g and secrets.compare_digest(g.encode(), expected) for g in (x_auto_token, token)):
             raise HTTPException(401, "Нужен токен: заголовок X-Auto-Token или ?token=")
     async with _auto_lock:  # два одновременных вызова не заведут рассылку дважды
         tpl = await db.get_template(settings.OUTAGE_TYPE)
@@ -342,6 +347,7 @@ async def auto_run(dry_run: bool = False, token: str = "", x_auto_token: str = H
             logger.warning("Авторассылка: журнал отключений недоступен: {}", e)
             raise HTTPException(502, f"Журнал отключений недоступен: {e}")
 
+        cancelled = [] if dry_run else await _cancel_deleted({r["id"] for r in recs})
         done = await db.outages_with_campaign([r["id"] for r in recs])
         new = [r for r in recs if r["id"] not in done]
         logins_by = await db.recipients_many([(r["id"], outages.tp_ids(r), r.get("feeder")) for r in new])
@@ -381,7 +387,32 @@ async def auto_run(dry_run: bool = False, token: str = "", x_auto_token: str = H
         for sk in skipped:
             logger.warning("Авторассылка: пропущено отключение {} ({}): {}", sk["outage_id"], sk["title"], sk["reason"])
         return {"enabled": tpl["enabled"], "dry_run": dry_run, "outages": len(recs), "existing": len(done),
-                "created": created, "skipped": skipped, "abonents": total, "queue": len(manager.queue)}
+                "created": created, "skipped": skipped, "abonents": total, "queue": len(manager.queue),
+                "cancelled": cancelled}
+
+
+async def _cancel_deleted(listed: set[int]) -> list[dict]:
+    """Отменяет неотправленные рассылки по отключениям, удалённым из журнала.
+
+    Проверяются только рассылки, которые ещё ждут или идут, и только те, чьего
+    отключения нет в текущем списке (удалённые журнал может просто не отдавать).
+    """
+    waiting = [j for j in manager.jobs.values()
+               if j.outage_id and j.status in ("ready", "paused", "running") and j.outage_id not in listed]
+    if not waiting:
+        return []
+    gone = await outages.deleted_ids(sorted({j.outage_id for j in waiting}))
+    out = []
+    for j in waiting:
+        if j.outage_id in gone:
+            manager.cancel(j.id)
+            if j.status == "cancelled":
+                await manager.sync_status(j)
+            j.last_error = "Отключение удалено из журнала"
+            manager._save(j)
+            logger.warning("Рассылка {} отменена: отключение {} удалено из журнала", j.id, j.outage_id)
+            out.append({"job_id": j.id, "outage_id": j.outage_id, "name": j.name})
+    return out
 
 
 @app.post("/api/preview")
