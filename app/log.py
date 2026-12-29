@@ -60,7 +60,7 @@ def setup_logging() -> None:
     logger.remove()
 
     if sys.stderr is not None:  # при запуске как служба/без консоли stderr может отсутствовать
-        logger.add(sys.stderr, level=settings.LOG_LEVEL, format=CONSOLE_FORMAT, colorize=True)
+        logger.add(sys.stderr, level=settings.LOG_LEVEL, format=CONSOLE_FORMAT, colorize=None)  # цвет только в терминале, не в логах supervisor
 
     logger.add(
         LOG_DIR / "app_{time:YYYY-MM-DD}.log",
