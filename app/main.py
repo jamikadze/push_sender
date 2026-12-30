@@ -276,17 +276,66 @@ def _need_outages() -> None:
         raise HTTPException(400, "Не настроены OUTAGE_JOURNAL_* или DATABASE_URL в .env")
 
 
+MISSED_HOURS = 24  # за сколько часов назад показывать отключения, которые прошли без уведомления
+
+
+def _empty_fields(message: str, fields: dict[str, str]) -> list[str]:
+    """Подстановки шаблона, которые в этой записи пустые ({лс} всегда есть)."""
+    return [n for n in template.placeholders(message) if n != "лс" and not fields.get(n)]
+
+
+def _auto_reason(info: dict, abonents: int, message: str) -> str:
+    """Почему авторассылка пропускает отключение (пусто - не пропускает)."""
+    if info["warning"]:
+        return info["warning"]
+    if not abonents:
+        return "нет абонентов"
+    empty = _empty_fields(message, info["fields"]) if message else []
+    if empty:
+        return "в записи пустые поля для шаблона: " + ", ".join("{" + e + "}" for e in empty)
+    return ""
+
+
+def _missed_reason(rec: dict, info: dict, abonents: int, tpl: dict | None) -> str:
+    """Почему по уже начавшемуся отключению уведомление не ушло."""
+    reason = _auto_reason(info, abonents, (tpl or {}).get("message") or "")
+    if reason:
+        return reason
+    if not tpl or not (tpl.get("message") or "").strip():
+        return "не задан шаблон автоматической рассылки"
+    if not tpl.get("enabled"):
+        return "автоматическая рассылка выключена"
+    start, created = outages._dt(rec.get("outage_date")), outages.created_at(rec)
+    if start and created:
+        start, created = start.replace(tzinfo=None), created.replace(tzinfo=None)
+        if created >= start:
+            return f"запись внесена в журнал в {created:%H:%M}, уже после начала отключения"
+        mins = int((start - created).total_seconds() // 60)
+        return (f"запись внесена в {created:%H:%M}, за {mins} мин до начала; "
+                "за это время авторассылка не запускалась - проверьте планировщик")
+    return "до начала отключения авторассылка не запускалась - проверьте планировщик"
+
+
 @app.get("/api/outages")
 async def list_outages():
-    """Ближайшие отключения нужного вида: сколько абонентов затронуто и скольким уже отправлено."""
+    """Ближайшие отключения нужного вида: сколько абонентов затронуто и скольким уже отправлено.
+
+    missed - отключения за последние MISSED_HOURS часов, которые уже начались,
+    а рассылки по ним не было: в основной список они больше не попадают.
+    """
     _need_outages()
     try:
-        recs = await outages.upcoming()
+        recs, past = await asyncio.gather(outages.upcoming(), outages.started(MISSED_HOURS))
     except Exception as e:
         logger.warning("Журнал отключений недоступен: {}", e)
         raise HTTPException(502, f"Журнал отключений недоступен: {e}")
-    counts = await db.count_recipients_many([(r["id"], outages.tp_ids(r), r.get("feeder")) for r in recs])
+    done = await db.outages_with_campaign([r["id"] for r in past])
+    past = [r for r in past if r["id"] not in done]
+    every = recs + past
+    counts = await db.count_recipients_many([(r["id"], outages.tp_ids(r), r.get("feeder")) for r in every])
     sent = await db.sent_by_outage([r["id"] for r in recs])
+    tpl = await db.get_template(settings.OUTAGE_TYPE)
+    message = (tpl or {}).get("message") or ""
     jobs = manager.by_outage()
     items = []
     for r in recs:
@@ -297,8 +346,22 @@ async def list_outages():
         item["job"] = ({"id": j.id, "status": j.status, "queued": j.id in manager.queue,
                         "processed": j.ok + j.error + j.unknown, "total": j.total,
                         "error": j.error, "auto": j.auto} if j else None)
+        # почему авторассылка не возьмёт это отключение (только пока рассылки по нему нет)
+        item["auto_skip"] = "" if (j or item["sent"]) else _auto_reason(item, item["abonents"], message)
         items.append(item)
-    return {"items": items, "now": datetime.now().isoformat(timespec="seconds")}
+    now = datetime.now()
+    missed = []
+    for r in reversed(past):  # самые недавние сверху
+        item = outages.summary(r)
+        item["abonents"] = counts.get(r["id"], 0)
+        item["reason"] = _missed_reason(r, item, item["abonents"], tpl)
+        created = outages.created_at(r)
+        item["created_date"] = created.isoformat() if created else None
+        end = outages._dt(r.get("recovery_date"))
+        item["ongoing"] = bool(end and end.replace(tzinfo=None) > now)
+        missed.append(item)
+    return {"items": items, "missed": missed, "missed_hours": MISSED_HOURS,
+            "now": now.isoformat(timespec="seconds")}
 
 
 class ExportIn(BaseModel):
@@ -510,10 +573,12 @@ async def auto_run(dry_run: bool = False, token: str = "", x_auto_token: str = H
             if not logins:
                 skipped.append({**base, "reason": "нет абонентов"})
                 continue
-            text, empty = template.render(message, {**f, "лс": logins[0]})
+            empty = _empty_fields(message, f)
             if empty:
-                skipped.append({**base, "reason": "пустые подстановки: " + ", ".join("{" + e + "}" for e in empty)})
+                skipped.append({**base, "reason": "в записи пустые поля для шаблона: "
+                                + ", ".join("{" + e + "}" for e in empty)})
                 continue
+            text, _ = template.render(message, {**f, "лс": logins[0]})
             item = {**base, "count": len(logins), "text": text}
             if not dry_run:
                 values = {l: {**{n: f.get(n, "") for n in names}, "лс": l} for l in logins} if names else None

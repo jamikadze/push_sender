@@ -5,7 +5,7 @@ renderTopbar("/");
 document.querySelectorAll(".letters").forEach((el) => { el.innerHTML = lettersHtml(); });
 
 const PER_PAGE = 25;
-const st = { items: [], now: null, q: "", day: "all", status: "all", page: 1, cfg: null, template: null };
+const st = { items: [], missed: [], missedHours: 24, now: null, q: "", day: "all", status: "all", page: 1, cfg: null, template: null };
 
 // ---------- время ----------
 const pad = (n) => String(n).padStart(2, "0");
@@ -47,7 +47,7 @@ function notifyState(o) {
     if (j.status === "ready") return "queued";
   }
   if (o.sent > 0) return "sent";
-  return o.warning || !o.abonents ? "problem" : "new";
+  return o.warning || !o.abonents || o.auto_skip ? "problem" : "new";
 }
 
 // Что не так с записью журнала: это передаётся диспетчерам.
@@ -56,6 +56,7 @@ function problemText(o) {
   if (!o.abonents) return o.tp_count
     ? "ТП из записи не найдены в базе абонентов: проверьте ТП в журнале"
     : "в записи не указаны ТП, по фидеру абоненты не найдены: укажите ТП в журнале";
+  if (o.auto_skip) return "авторассылка пропустит: " + o.auto_skip;
   return "";
 }
 const STATUS_FILTERS = [
@@ -80,7 +81,7 @@ function notifyCell(o) {
   if (s === "sent") return `<span class="badge done">Отправлено</span><div class="cell-sub">${fmt(o.sent)} ${plural(o.sent, "абоненту", "абонентам", "абонентам")}</div>`;
   if (s === "problem") {
     if (j) return jobBadge(j) + (j.status === "cancelled" ? "" : `<div class="cell-sub">${fmt(o.sent)} получили</div>`);
-    return `<span class="badge problem">${o.warning ? "Ошибка в записи" : "Нет абонентов"}</span><div class="cell-sub warn">${esc(problemText(o))}</div>`;
+    return `<span class="badge problem">${o.warning ? "Ошибка в записи" : !o.abonents ? "Нет абонентов" : "Не хватает данных"}</span><div class="cell-sub warn">${esc(problemText(o))}</div>`;
   }
   return `<span class="badge">Не отправлено</span>`;
 }
@@ -157,6 +158,7 @@ function render() {
       }
       const s = notifyState(o);
       const canSend = o.abonents > o.sent && s !== "queued" && s !== "running" && !o.warning;
+      // ручная отправка с правкой текста: поможет и при пустых полях шаблона
       const tp = o.tp_count ? `${fmt(o.tp_count)} ТП` : "весь фидер";
       return head + `<tr class="trow">
         <td>${whenCell(o, today, nowH)}</td>
@@ -177,13 +179,45 @@ function render() {
   $("pager").innerHTML = pagerHtml(st.page, pages, list.length, list.length ? from + 1 : 0, from + pageItems.length);
 }
 
+// ---------- прошли без уведомления ----------
+function renderMissed() {
+  const box = $("missed");
+  const list = st.missed;
+  box.classList.toggle("hidden", !list.length);
+  if (!list.length) return;
+  const today = st.now ? st.now.slice(0, 10) : dayKey(new Date());
+  $("missedCount").textContent = fmt(list.length);
+  $("missedTitle").textContent = `Прошли без уведомления за последние ${st.missedHours} ч`;
+  $("missedRows").innerHTML = list.map((o) => {
+    const a = new Date(o.outage_date);
+    const b = o.recovery_date ? new Date(o.recovery_date) : null;
+    const created = o.created_date ? `<div class="cell-sub">внесено ${hm(new Date(o.created_date))}</div>` : "";
+    const canSend = o.ongoing && o.abonents && !o.warning;
+    return `<tr class="trow">
+      <td><div class="cell-main">${hm(a)}–${b ? hm(b) : "?"}</div>
+          <div class="cell-sub">${esc(dayShort(dayKey(a), today))}${o.ongoing ? `, <span class="warn">идёт сейчас</span>` : ""}</div>${created}</td>
+      <td><div class="cell-main">${esc(o.feeder_name || "—")}</div>
+          <div class="cell-sub">${esc(o.substation_name || "")}</div>
+          <div class="cell-sub">${esc(o.region_name || "")}</div></td>
+      <td class="hide-sm"><div class="clamp" title="${esc(o.address || "")}">${esc(o.address || "—")}</div>
+          <div class="cell-sub" title="${esc(o.tp_names)}">${o.tp_count ? `${fmt(o.tp_count)} ТП` : "весь фидер"}, запись №${o.id}</div></td>
+      <td class="num"><span style="font:600 16px var(--display)">${fmt(o.abonents)}</span></td>
+      <td><div class="reason">${esc(o.reason)}</div></td>
+      <td class="num">${canSend ? `<button type="button" class="ghost small" data-send="${o.id}" title="Отключение ещё идёт: можно предупредить абонентов вручную">Отправить</button>` : ""}</td>
+    </tr>`;
+  }).join("");
+}
+
 async function loadOutages(quiet = false) {
   clearTimeout(loadOutages.t);
   if (!quiet) $("subtitle").textContent = "Загрузка журнала…";
   try {
     const r = await api("/api/outages");
     st.items = r.items;
+    st.missed = r.missed || [];
+    st.missedHours = r.missed_hours || 24;
     st.now = r.now;
+    renderMissed();
     const total = r.items.reduce((s, o) => s + o.abonents, 0);
     $("subtitle").textContent =
       `${fmt(r.items.length)} ${plural(r.items.length, "отключение", "отключения", "отключений")} на ${st.cfg?.outage_days || 10} дн. вперёд, ` +
@@ -379,10 +413,10 @@ $("dClose").addEventListener("click", closeDrawer);
 $("drawerBg").addEventListener("click", closeDrawer);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("drawer").hidden) closeDrawer(); });
 
-$("rows").addEventListener("click", async (e) => {
+async function onSendClick(e) {
   const b = e.target.closest("button[data-send]");
   if (!b) return;
-  const o = st.items.find((x) => String(x.id) === b.dataset.send);
+  const o = [...st.items, ...st.missed].find((x) => String(x.id) === b.dataset.send);
   dr.outage = o;
   dr.upload = null;
   $("dSub").textContent = `Запись №${o.id}, ${o.region_name || ""}`;
@@ -407,7 +441,9 @@ $("rows").addEventListener("click", async (e) => {
     $("dFacts").innerHTML = `<dt>Получатели</dt><dd class="err">${esc(err.message)}</dd>`;
   }
   updateDrawer();
-});
+}
+$("rows").addEventListener("click", onSendClick);
+$("missedRows").addEventListener("click", onSendClick);
 
 async function updateDrawer() {
   const text = $("dMsg").value;

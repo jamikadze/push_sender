@@ -78,6 +78,30 @@
     <div class="auto-body hidden" id="autoResult"></div>
   </section>
 
+  <!-- уже начавшиеся отключения, по которым уведомление не ушло -->
+  <details class="panel missed hidden" id="missed">
+    <summary>
+      <span class="badge problem" id="missedCount"></span>
+      <span class="grow" id="missedTitle">Прошли без уведомления</span>
+      <span class="muted" style="font-size:13px">причина по каждому, развернуть</span>
+    </summary>
+    <div class="table-wrap missed-table">
+      <table class="grid">
+        <thead>
+          <tr>
+            <th scope="col">Время</th>
+            <th scope="col">Где</th>
+            <th scope="col" class="hide-sm">Адрес и ТП</th>
+            <th scope="col" class="num">Абоненты</th>
+            <th scope="col">Почему не ушло</th>
+            <th scope="col"><span class="hidden">Действие</span></th>
+          </tr>
+        </thead>
+        <tbody id="missedRows"></tbody>
+      </table>
+    </div>
+  </details>
+
   <!-- журнал -->
   <div class="toolbar">
     <label class="search">

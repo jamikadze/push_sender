@@ -139,6 +139,18 @@ textarea { resize: vertical; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-md); }
 .panel-pad { padding: 20px 22px; }
 
+/* прошедшие без уведомления */
+.missed { margin-bottom: 16px; border-color: rgba(242, 179, 61, .4); }
+.missed > summary {
+  display: flex; gap: 12px; align-items: center; padding: 14px 18px; cursor: pointer;
+  list-style: none; font: 600 15px var(--display);
+}
+.missed > summary::-webkit-details-marker { display: none; }
+.missed > summary::after { content: "▾"; color: var(--muted); transition: transform .2s; }
+.missed[open] > summary::after { transform: rotate(180deg); }
+.missed-table { border: 0; border-top: 1px solid var(--line); border-radius: 0 0 var(--r-md) var(--r-md); }
+.reason { color: var(--amber); font-size: 13px; max-width: 360px; }
+
 /* ---------- таблица ---------- */
 .table-wrap { border: 1px solid var(--line); border-radius: var(--r-md); overflow: hidden; background: var(--panel); }
 table.grid { width: 100%; border-collapse: collapse; }

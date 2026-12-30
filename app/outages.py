@@ -116,14 +116,9 @@ def summary(rec: dict) -> dict:
     }
 
 
-async def upcoming() -> list[dict]:
-    """Записи нужного вида (OUTAGE_TYPE) с сейчас до +OUTAGE_DAYS_AHEAD дней."""
-    now = datetime.now().replace(second=0, microsecond=0)
-    params = {
-        "date_from": now.isoformat(),
-        "date_to": (now + timedelta(days=settings.OUTAGE_DAYS_AHEAD)).isoformat(),
-        "limit": 1000,
-    }
+async def _fetch(date_from: datetime, date_to: datetime) -> list[dict]:
+    """Неудалённые записи нужного вида (OUTAGE_TYPE) с началом в [date_from, date_to]."""
+    params = {"date_from": date_from.isoformat(), "date_to": date_to.isoformat(), "limit": 1000}
     out: list[dict] = []
     async with _client() as client:
         skip = 0
@@ -137,8 +132,33 @@ async def upcoming() -> list[dict]:
     recs = [r for r in out if not is_deleted(r)
             and (not wanted or (r.get("type") or "").strip().lower() == wanted)]
     recs.sort(key=lambda r: r.get("outage_date") or "")
-    logger.info("Журнал отключений: записей {}, вида «{}» {}", len(out), settings.OUTAGE_TYPE, len(recs))
     return recs
+
+
+async def upcoming() -> list[dict]:
+    """Записи нужного вида (OUTAGE_TYPE) с сейчас до +OUTAGE_DAYS_AHEAD дней."""
+    now = datetime.now().replace(second=0, microsecond=0)
+    recs = await _fetch(now, now + timedelta(days=settings.OUTAGE_DAYS_AHEAD))
+    logger.info("Журнал отключений: вида «{}» {}", settings.OUTAGE_TYPE, len(recs))
+    return recs
+
+
+async def started(hours: int = 24) -> list[dict]:
+    """Записи нужного вида, которые уже начались за последние hours часов.
+
+    В upcoming() они не попадают, и авторассылка их больше не берёт.
+    """
+    now = datetime.now().replace(second=0, microsecond=0)
+    recs = await _fetch(now - timedelta(hours=hours), now)
+    return [r for r in recs if (d := _dt(r.get("outage_date"))) and d.replace(tzinfo=None) < now]
+
+
+def created_at(rec: dict) -> datetime | None:
+    """Когда запись внесли в журнал (если журнал это отдаёт)."""
+    for k in ("created_date", "created_at", "create_date", "date_create"):
+        if d := _dt(rec.get(k)):
+            return d
+    return None
 
 
 async def get(record_id: int) -> dict:
