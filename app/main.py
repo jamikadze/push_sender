@@ -301,6 +301,68 @@ async def list_outages():
     return {"items": items, "now": datetime.now().isoformat(timespec="seconds")}
 
 
+class ExportIn(BaseModel):
+    rows: list[dict]
+
+
+EXPORT_COLUMNS = [
+    ("id", "№ записи", 10), ("date", "Дата", 12), ("from", "С", 7), ("to", "До", 12),
+    ("region", "РЭС", 22), ("substation", "ПС", 28), ("feeder", "Фидер", 26),
+    ("address", "Адрес", 50), ("tp_count", "Кол-во ТП", 10), ("tp_names", "ТП", 50),
+    ("abonents", "Абонентов", 11), ("sent", "Отправлено", 11), ("status", "Статус", 18),
+    ("problem", "Что исправить", 50),
+]
+
+
+def _build_xlsx(rows: list[dict]) -> bytes:
+    import io
+
+    import openpyxl
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Отключения"
+    ws.append([c[1] for c in EXPORT_COLUMNS])
+    for r in rows:
+        ws.append([r.get(k, "") for k, _, _ in EXPORT_COLUMNS])
+    head_fill = PatternFill("solid", fgColor="0B1513")
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="1ED3C4")
+        cell.fill = head_fill
+        cell.alignment = Alignment(vertical="center")
+    for i, (_, _, w) in enumerate(EXPORT_COLUMNS, 1):
+        ws.column_dimensions[get_column_letter(i)].width = w
+    wrap = Alignment(wrap_text=True, vertical="top")
+    for row in ws.iter_rows(min_row=2):
+        for cell in row:
+            cell.alignment = wrap
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+@app.post("/api/outages/export")
+async def export_outages(body: ExportIn):
+    """Выгружает показанный список отключений в Excel (например, для диспетчеров)."""
+    from urllib.parse import quote
+
+    from fastapi.responses import Response
+
+    if len(body.rows) > 20000:
+        raise HTTPException(400, "Слишком много строк для выгрузки")
+    data = await run_in_threadpool(_build_xlsx, body.rows)
+    name = f"otklyucheniya_{datetime.now():%Y-%m-%d_%H%M}.xlsx"
+    return Response(
+        data,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"},
+    )
+
+
 @app.post("/api/outages/{record_id}/recipients")
 async def outage_recipients(record_id: int):
     """Готовит получателей по отключению - дальше как с загруженным файлом."""

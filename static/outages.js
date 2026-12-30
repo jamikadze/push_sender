@@ -47,7 +47,16 @@ function notifyState(o) {
     if (j.status === "ready") return "queued";
   }
   if (o.sent > 0) return "sent";
-  return o.warning ? "problem" : "new";
+  return o.warning || !o.abonents ? "problem" : "new";
+}
+
+// Что не так с записью журнала: это передаётся диспетчерам.
+function problemText(o) {
+  if (o.warning) return o.warning;
+  if (!o.abonents) return o.tp_count
+    ? "ТП из записи не найдены в базе абонентов: проверьте ТП в журнале"
+    : "в записи не указаны ТП, по фидеру абоненты не найдены: укажите ТП в журнале";
+  return "";
 }
 const STATUS_FILTERS = [
   ["all", "Все"], ["new", "Не отправлено"], ["active", "В очереди и отправляются"],
@@ -71,7 +80,7 @@ function notifyCell(o) {
   if (s === "sent") return `<span class="badge done">Отправлено</span><div class="cell-sub">${fmt(o.sent)} ${plural(o.sent, "абоненту", "абонентам", "абонентам")}</div>`;
   if (s === "problem") {
     if (j) return jobBadge(j) + (j.status === "cancelled" ? "" : `<div class="cell-sub">${fmt(o.sent)} получили</div>`);
-    return `<span class="badge problem">Ошибка в записи</span><div class="cell-sub warn">${esc(o.warning)}</div>`;
+    return `<span class="badge problem">${o.warning ? "Ошибка в записи" : "Нет абонентов"}</span><div class="cell-sub warn">${esc(problemText(o))}</div>`;
   }
   return `<span class="badge">Не отправлено</span>`;
 }
@@ -159,10 +168,12 @@ function render() {
         <td class="num"><span style="font:600 16px var(--display)">${fmt(o.abonents)}</span></td>
         <td>${notifyCell(o)}</td>
         <td class="num">${canSend ? `<button type="button" class="ghost small" data-send="${o.id}">Отправить</button>`
-          : !o.abonents ? `<span class="dim" style="font-size:12.5px">нет абонентов</span>` : ""}</td>
+          : ""}</td>
       </tr>`;
     }).join("");
   }
+  $("export").textContent = `Скачать в Excel (${fmt(list.length)})`;
+  $("export").disabled = !list.length;
   $("pager").innerHTML = pagerHtml(st.page, pages, list.length, list.length ? from + 1 : 0, from + pageItems.length);
 }
 
@@ -188,6 +199,37 @@ async function loadOutages(quiet = false) {
 }
 
 $("reload").addEventListener("click", () => loadOutages());
+
+const STATE_NAMES = { new: "Не отправлено", queued: "В очереди", running: "Отправляется", sent: "Отправлено", problem: "Требует внимания" };
+$("export").addEventListener("click", async () => {
+  const rows = filtered().map((o) => {
+    const a = new Date(o.outage_date);
+    const b = o.recovery_date ? new Date(o.recovery_date) : null;
+    return {
+      id: o.id, date: a.toLocaleDateString("ru-RU"), from: hm(a),
+      to: b ? (dayKey(b) === dayKey(a) ? hm(b) : `${b.toLocaleDateString("ru-RU")} ${hm(b)}`) : "",
+      region: o.region_name || "", substation: o.substation_name || "", feeder: o.feeder_name || "",
+      address: o.address || "", tp_count: o.tp_count, tp_names: o.tp_names || "",
+      abonents: o.abonents, sent: o.sent, status: STATE_NAMES[notifyState(o)] || "", problem: problemText(o),
+    };
+  });
+  const btn = $("export");
+  btn.disabled = true;
+  try {
+    const resp = await fetch("/api/outages/export", {
+      method: "POST", headers: { "Content-Type": "application/json; charset=utf-8" }, body: JSON.stringify({ rows }),
+    });
+    if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).detail || `Ошибка ${resp.status}`);
+    const url = URL.createObjectURL(await resp.blob());
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `Отключения_${dayKey(new Date())}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
+});
 let qTimer;
 $("q").addEventListener("input", (e) => {
   clearTimeout(qTimer);
