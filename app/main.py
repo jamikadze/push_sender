@@ -26,7 +26,7 @@ from .config import BASE_DIR, settings
 from .jobs import JobConflict, JobManager
 from .log import setup_logging
 from .parser import ParseError, parse_file
-from .sender import make_client, send_push
+from .sender import make_client, send_push, short
 
 settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
 UPLOADS_DIR = settings.DATA_DIR / "uploads"
@@ -522,7 +522,7 @@ async def auto_test(body: AutoTestIn):
         note += (", " if note else "") + "пустые подстановки: " + ", ".join("{" + e + "}" for e in empty)
     async with make_client() as client:
         status, detail = await send_push(client, login, text)
-    logger.info("Тест шаблона на {}: {} {}", login, status, detail)
+    logger.info("Тест шаблона -> {} {}", login, short(status, detail))
     return {"login": login, "status": status, "detail": detail, "text": text, "note": note}
 
 
@@ -659,7 +659,7 @@ async def test_send(body: TestSendIn):
         message, _ = template.render(message, values[source_login])
     async with make_client() as client:
         status, detail = await send_push(client, login, message)
-    logger.info("Тестовая отправка на {}: {} {}", login, status, detail)
+    logger.info("Тестовая отправка -> {} {}", login, short(status, detail))
     return {"login": login, "status": status, "detail": detail, "text": message, "note": note}
 
 

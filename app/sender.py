@@ -18,6 +18,16 @@ def _one_line(s: str, limit: int = 300) -> str:
     return " ".join(str(s).split())[:limit]
 
 
+def short(status: str, detail: str) -> str:
+    """Результат для лога: статус и вид ошибки, без тела ответа сервиса.
+
+    "error", "HTTP 500: {...}" -> "error (HTTP 500)". Полный ответ пишется в push_log.
+    """
+    if status == "ok" or not detail:
+        return status
+    return f"{status} ({detail.split(':', 1)[0].strip()})"
+
+
 def _build_request(login: str, message: str) -> tuple[str, str, dict]:
     base = settings.PUSH_BASE_URL
     mode = settings.PUSH_MODE

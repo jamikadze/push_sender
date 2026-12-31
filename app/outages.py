@@ -119,6 +119,9 @@ def summary(rec: dict) -> dict:
 async def _fetch(date_from: datetime, date_to: datetime) -> list[dict]:
     """Неудалённые записи нужного вида (OUTAGE_TYPE) с началом в [date_from, date_to]."""
     params = {"date_from": date_from.isoformat(), "date_to": date_to.isoformat(), "limit": 1000}
+    wanted = settings.OUTAGE_TYPE.strip().lower()
+    if wanted:
+        params["type"] = settings.OUTAGE_TYPE.strip()  # фильтр на стороне журнала, меньше данных
     out: list[dict] = []
     async with _client() as client:
         skip = 0
@@ -128,7 +131,7 @@ async def _fetch(date_from: datetime, date_to: datetime) -> list[dict]:
             if len(page) < 1000:
                 break
             skip += 1000
-    wanted = settings.OUTAGE_TYPE.strip().lower()
+    # и здесь тоже: на случай если журнал параметр type проигнорирует
     recs = [r for r in out if not is_deleted(r)
             and (not wanted or (r.get("type") or "").strip().lower() == wanted)]
     recs.sort(key=lambda r: r.get("outage_date") or "")

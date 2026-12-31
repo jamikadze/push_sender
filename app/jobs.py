@@ -29,7 +29,7 @@ from loguru import logger
 
 from . import db, template
 from .config import settings
-from .sender import make_client, send_push
+from .sender import make_client, send_push, short
 
 ACTIVE = {"running", "pausing", "cancelling"}
 RESTART_NOTE = "Сервер был перезапущен во время рассылки"
@@ -327,8 +327,9 @@ class JobManager:
             values = await asyncio.to_thread(self.read_values, job)
             pending = iter([l for l in logins if l not in done])
             logger.info(
-                "Рассылка {} «{}»: всего {}, осталось {}",
-                job.id, job.name, len(logins), len(logins) - len(done),
+                "Рассылка {} «{}»{}: всего {}, осталось {}",
+                job.id, job.name, f" (отключение №{job.outage_id})" if job.outage_id else "",
+                len(logins), len(logins) - len(done),
             )
 
             f = open(self.results_path(job), "a", encoding="utf-8", newline="")
@@ -357,8 +358,9 @@ class JobManager:
                                 logger.error("[{}] {} не записан в push_log: {}", job.id, login, e)
                         setattr(job, status, getattr(job, status) + 1)
                         sent_now += 1
-                        if status != "ok":
-                            logger.warning("[{}] {} {}: {}", job.id, login, status, detail)
+                        # каждая отправка: кому и с каким результатом (время - в начале строки лога)
+                        logger.log("INFO" if status == "ok" else "WARNING",
+                                   "[{}] -> {} {}", job.id, login, short(status, detail))
                         if time.monotonic() - last_progress > 30:
                             last_progress = time.monotonic()
                             rate = sent_now / (last_progress - started)
